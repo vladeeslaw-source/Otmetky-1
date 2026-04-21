@@ -1,0 +1,132 @@
+import streamlit as st
+import pandas as pd
+import plotly.graph_objects as go
+import numpy as np
+
+# 🎨 Кастомные стили
+st.set_page_config(page_title="Линейный интерполятор профиля", layout="wide")
+st.markdown("""
+<style>
+    .main-header {font-size: 2rem; font-weight: 700; color: #1E293B; margin-bottom: 1rem;}
+    .metric-box {background: #F1F5F9; padding: 1rem; border-radius: 12px; border-left: 4px solid #2563EB; margin-bottom: 1rem;}
+    .stDataEditor {border-radius: 8px;}
+</style>
+""", unsafe_allow_html=True)
+
+st.markdown('<div class="main-header">🏔️ Многоточечный интерполятор рельефа</div>', unsafe_allow_html=True)
+
+col_input, col_results = st.columns([1, 1.2])
+
+with col_input:
+    st.subheader("📥 Узловые точки (Цепочка сегментов)")
+    
+    # Инициализация таблицы начальными данными
+    init_data = pd.DataFrame([
+        {"Точка": "A", "Расстояние от начала (м)": 0.0, "Высота (м)": 144.000},
+        {"Точка": "B", "Расстояние от начала (м)": 50.0, "Высота (м)": 146.500},
+        {"Точка": "C", "Расстояние от начала (м)": 100.0, "Высота (м)": 145.000},
+    ])
+    
+    edited_df = st.data_editor(
+        init_data,
+        num_rows="dynamic",
+        column_config={
+            "Точка": st.column_config.TextColumn("ID"),
+            "Расстояние от начала (м)": st.column_config.NumberColumn(format="%.1f", min_value=0.0),
+            "Высота (м)": st.column_config.NumberColumn(format="%.3f"),
+        },
+        use_container_width=True,
+        key="nodes_editor"
+    )
+
+    st.markdown("---")
+    st.markdown("🔍 **Запросить высоты на дистанциях:**")
+    query_str = st.text_input("Введите через запятую или старт:стоп:шаг", value="10, 25, 40, 60, 85")
+    
+    calc_btn = st.button("▶️ Рассчитать профиль", type="primary", use_container_width=True)
+
+with col_results:
+    st.subheader("📊 Анализ и График")
+    
+    if calc_btn:
+        try:
+            # 1. Подготовка и сортировка данных
+            nodes = edited_df.dropna().sort_values("Расстояние от начала (м)")
+            dist_nodes = nodes["Расстояние от начала (м)"].values
+            height_nodes = nodes["Высота (м)"].values
+            max_dist = dist_nodes[-1]
+
+            # 2. Парсинг запрашиваемых точек
+            if ":" in query_str:
+                parts = [float(x) for x in query_str.split(":")]
+                query_dists = np.arange(parts[0], parts[1] + 0.001, parts[2])
+            else:
+                query_dists = np.array([float(x.strip()) for x in query_str.split(",") if x.strip()])
+
+            # Ограничиваем запросы диапазоном профиля
+            query_dists = query_dists[(query_dists >= 0) & (query_dists <= max_dist)]
+
+            # 3. Линейная интерполяция
+            interp_heights = np.interp(query_dists, dist_nodes, height_nodes)
+            
+            # 4. Расчет уклонов для сегментов (для информации)
+            segments_info = []
+            for i in range(len(nodes) - 1):
+                d_dist = dist_nodes[i+1] - dist_nodes[i]
+                d_height = height_nodes[i+1] - height_nodes[i]
+                slope = (d_height / d_dist) * 100 if d_dist != 0 else 0
+                segments_info.append(slope)
+
+            # Формирование итоговой таблицы
+            res_df = pd.DataFrame({
+                "Расстояние (м)": query_dists,
+                "Высота (м)": interp_heights
+            })
+
+            # Вывод метрик
+            m_col1, m_col2 = st.columns(2)
+            with m_col1:
+                st.markdown(f'<div class="metric-box"><b>Общая длина:</b><br>{max_dist:.1f} м</div>', unsafe_allow_html=True)
+            with m_col2:
+                avg_slope = (height_nodes[-1] - height_nodes[0]) / max_dist * 100
+                st.markdown(f'<div class="metric-box"><b>Общий уклон:</b><br>{avg_slope:.2f}%</div>', unsafe_allow_html=True)
+
+            # 5. Визуализация Plotly
+            fig = go.Figure()
+            
+            # Основная линия профиля
+            fig.add_trace(go.Scatter(
+                x=dist_nodes, y=height_nodes,
+                mode='lines+markers',
+                name='Скелет профиля',
+                line=dict(color='#94A3B8', width=2, dash='dot'),
+                marker=dict(size=6, color='#1E293B')
+            ))
+            
+            # Интерполированные точки
+            fig.add_trace(go.Scatter(
+                x=res_df["Расстояние (м)"], y=res_df["Высота (м)"],
+                mode='markers',
+                name='Рассчитанные точки',
+                marker=dict(color='#2563EB', size=10, symbol='diamond-dots')
+            ))
+
+            fig.update_layout(
+                xaxis_title="Расстояние от начала (м)",
+                yaxis_title="Высота (м)",
+                hovermode="x unified",
+                template="plotly_white",
+                height=400,
+                margin=dict(l=10, r=10, t=10, b=10),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+            # Таблица и экспорт
+            st.dataframe(res_df.style.format("{:.3f}"), use_container_width=True)
+            
+            csv = res_df.to_csv(index=False).encode("utf-8")
+            st.download_button("💾 Экспорт в CSV", csv, "multi_point_profile.csv", "text/csv")
+
+        except Exception as e:
+            st.error(f"Ошибка: Проверьте правильность ввода данных. ({e})")
